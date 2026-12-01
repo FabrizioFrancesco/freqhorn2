@@ -74,6 +74,8 @@ namespace ufo
       Expr fact = replaceAll(c.body, c.dstVars, ruleManager.invVars[c.dstRelation]);
       getConj(fact, fct);
 
+      // candidates first: their implication check then does not conjoin the (many) frozen lemmas
+      ExprVector frozenLemmas;
       for (auto f : fct)
       {
         if (!isOpX<EQ>(f)) continue;
@@ -82,13 +84,13 @@ namespace ufo
           prof::Timer timer("processFact: isFrozenConstSelect");
           frozen = SKIP_CHECKS && BackwardRewriter::isFrozenConstSelect(ruleManager, c.dstRelation, f);
         }
-        if (frozen)
-        {
-          prof::Timer timer("processFact: addLemma (frozen)");
-          addLemma(ind, sfs[ind].back(), f);
-        }
-        else
-          addToCandidates(ind, f, 48);
+        if (frozen) frozenLemmas.push_back(f);
+        else addToCandidates(ind, f, 48);
+      }
+      for (auto f : frozenLemmas)
+      {
+        prof::Timer timer("processFact: addLemma (frozen)");
+        addLemma(ind, sfs[ind].back(), f);
       }
 
       srand(clock());
@@ -336,7 +338,7 @@ namespace ufo
           getConj(c.body, bdy);
           ExprVector vars = c.srcVars;
           vars.insert(vars.end(), c.dstVars.begin(), c.dstVars.end());
-          c.body = simpEquivClasses(vars, bdy, m_efac);
+          c.body = simpEquivClasses(vars, bdy, m_efac); // just drop it entirely: it is not needed
         }
       
         prof::Timer timer("invSyn: process" + kind);

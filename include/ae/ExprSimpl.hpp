@@ -1653,7 +1653,6 @@ namespace ufo
     set<ExprVector*> equivs;
     Expr res = conjoin(cnjs, efac);
 
-    // get classes
     for (auto it = cnjs.begin(); it != cnjs.end(); it = cnjs.erase(it))
     {
       Expr e = *it;
@@ -1682,42 +1681,55 @@ namespace ufo
     // do rewriting
     bool toRepeat = false;
     ExprSet removed;
-    size_t containsCalls = 0, replaceAllCalls = 0;
+    // position of each hard var in hardVars: the earlier, the more preferred
+    map<Expr, size_t> hardIdx;
+    size_t idx = 0;
+    for (auto & a : hardVars) hardIdx.emplace(a, idx++);
+    auto isHard = [&hardIdx](Expr e) { return hardIdx.count(e) > 0; };
+
+    
+    ExprMap repls;
+    size_t replaceCalls = 0;
     for (auto & eq : equivs)
     {
       phase.reset(new prof::Timer("simpEquivClasses: find hard var (contains)"));
+     
       Expr hardVar = NULL;
-      for (auto & a : hardVars)
+      size_t best = idx;
+      for (auto & m : *eq)
       {
-        for (auto it = eq->begin(); it != eq->end(); ++it)
-        {
-          containsCalls++;
-          if (contains(*it, a))          // for the case of selects
-            { hardVar = *it; break; }
-        }
-        if (hardVar != NULL) break;
+        ExprVector hv;
+        filter (m, isHard, inserter(hv, hv.begin()));
+        for (auto & a : hv)
+          if (hardIdx[a] < best) { best = hardIdx[a]; hardVar = m; }
       }
 
-      if (hardVar == NULL) continue;
+      if (hardVar == NULL) { delete eq; continue; }
 
       phase.reset(new prof::Timer("simpEquivClasses: rewrite (filter + replaceAll)"));
-      for (auto it = eq->begin(); it != eq->end(); ++it)
+      ExprVector hardVarConsts;
+      filter (hardVar, IsConst (), inserter(hardVarConsts, hardVarConsts.begin()));
+      for (auto & m : *eq)
       {
-        ExprVector av;
-        filter (*it, IsConst (), inserter(av, av.begin()));
-        if (av.size() > 0 && emptyIntersect(av, hardVars) &&    // don't replace constants and hardVars
-            emptyIntersect(hardVar, removed) && IsConst()(*it))
-        {
-          removed.insert(*it);
-          res = replaceAll(res, *it, hardVar);
-          replaceAllCalls++;
-          toRepeat = true;
-        }
+        if (!IsConst()(m) || isHard(m)) continue;     // don't replace constants and hardVars
+        bool hardVarRemoved = false;
+        for (auto & c : hardVarConsts)
+          if (removed.count(c)) { hardVarRemoved = true; break; }
+        if (hardVarRemoved) continue;
+
+        removed.insert(m);
+        for (auto & r : repls)
+          if (r.second == m) r.second = hardVar;
+          else if (!IsConst()(r.second)) r.second = replaceAll(r.second, m, hardVar);
+        repls.emplace(m, hardVar);     // m already replaced earlier: res has no m left
+        replaceCalls++;
+        toRepeat = true;
       }
-      free(eq);
+      delete eq;
     }
-    prof::count("simpEquivClasses: contains calls", containsCalls);
-    prof::count("simpEquivClasses: replaceAll calls", replaceAllCalls);
+    phase.reset(new prof::Timer("simpEquivClasses: replace"));
+    res = replace(res, repls);
+    prof::count("simpEquivClasses: replaced vars", replaceCalls);
     phase.reset(new prof::Timer("simpEquivClasses: simplifyBool"));
     res = simplifyBool(res);
     phase.reset();
