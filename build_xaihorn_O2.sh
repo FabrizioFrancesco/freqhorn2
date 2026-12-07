@@ -12,17 +12,22 @@ cd "$(dirname "$0")"
 
 DEPS=${1:-build}
 OUT=${2:-build-O2}
-ARCH=$(uname -m)
+# -arch is a macOS-only flag; Linux (e.g. CSCS Eiger) needs -pthread instead.
+if [ "$(uname)" = Darwin ]; then
+  PLATFORM_OPT="-arch $(uname -m)"
+else
+  PLATFORM_OPT="-pthread"
+fi
 
 for f in "$DEPS/run/lib/libz3.a" "$DEPS/deps/lib/libgmpxx.a" "$DEPS/deps/lib/libgmp.a"; do
   [ -f "$f" ] || { echo "missing $f: build $DEPS with CMake first" >&2; exit 1; }
 done
 
 mkdir -p "$OUT"
-c++ -std=gnu++14 -arch "$ARCH" -w -O2 -DNDEBUG \
+c++ -std=gnu++14 $PLATFORM_OPT -w -O2 -DNDEBUG \
     -I"$DEPS/include" -Iinclude -I"$DEPS/deps/include" -I"$DEPS/run/include" \
     -c tools/xai/XAIHorn.cpp -o "$OUT/XAIHorn.o"
-c++ -arch "$ARCH" "$OUT/XAIHorn.o" -o "$OUT/xaihorn" \
+c++ $PLATFORM_OPT "$OUT/XAIHorn.o" -o "$OUT/xaihorn" \
     "$DEPS/run/lib/libz3.a" "$DEPS/deps/lib/libgmpxx.a" "$DEPS/deps/lib/libgmp.a"
 
 echo "built $OUT/xaihorn"
