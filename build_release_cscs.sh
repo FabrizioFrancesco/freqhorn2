@@ -187,6 +187,21 @@ fi
 fetch_boost_headers ||
   { echo "could not prefetch Boost headers; CMake will fetch Boost"; rm -rf "$BUILD/boost-download"; }
 
+# CMake unpacks GMP with fresh timestamps (CMP0135), so make may think its
+# manual is outdated and call makeinfo, which Eiger lacks. This stand-in just
+# creates the (empty) output file. GMP's configure reads MAKEINFO from the
+# environment.
+mkdir -p "$BUILD"
+MAKEINFO="$PWD/$BUILD/makeinfo-stub"
+printf '%s\n' '#!/bin/sh' \
+  'while [ $# -gt 0 ]; do [ "$1" = -o ] && { : > "$2"; exit 0; }; shift; done' \
+  > "$MAKEINFO"
+chmod +x "$MAKEINFO"
+export MAKEINFO
+# GMP builds in a minute, so restart an unfinished one from scratch (before
+# configuring: CMake regenerates the scripts in gmp-prefix).
+[ -f "$BUILD/deps/lib/libgmp.a" ] || rm -rf "$BUILD/gmp-prefix"
+
 cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
   -DFREQHORN_DEPENDENCY_JOBS="$JOBS" \
   -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
