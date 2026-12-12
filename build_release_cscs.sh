@@ -69,6 +69,21 @@ pick_compiler() {
   return 1
 }
 
+# Downloads $1 to $2 with whichever of curl, wget and python3 exists.
+download() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$2" "$1"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import sys, urllib.request
+urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "$1" "$2"
+  else
+    echo "need curl, wget or python3 to download $1" >&2
+    return 1
+  fi
+}
+
 install_conda_gcc() {
   case "$(uname -m)" in
     x86_64)  platform=linux-64 ;;
@@ -82,18 +97,13 @@ install_conda_gcc() {
     if [ ! -x "$mm" ]; then
       url="https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-$platform"
       echo "downloading $url"
-      if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -o "$mm.part" "$url"
-      else
-        wget -q -O "$mm.part" "$url"
-      fi
-      chmod +x "$mm.part"
-      mv "$mm.part" "$mm"
+      download "$url" "$mm.part" || { echo "download of $url failed" >&2; return 1; }
+      chmod +x "$mm.part" && mv "$mm.part" "$mm" || return 1
     fi
     # cmake, make, m4 and python too, so this path needs nothing from the host.
     MAMBA_ROOT_PREFIX="$TOOLCHAIN/root" "$mm" create -y -p "$env" \
       -c conda-forge --override-channels \
-      "gcc=$CONDA_GCC" "gxx=$CONDA_GCC" cmake make m4 python
+      "gcc=$CONDA_GCC" "gxx=$CONDA_GCC" cmake make m4 python || return 1
   fi
   PATH="$env/bin:$PATH"
   export PATH
