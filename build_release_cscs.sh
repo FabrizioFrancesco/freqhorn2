@@ -1,6 +1,6 @@
 #!/bin/sh
-# Release build of freqhorn2 (all targets) into build-release/, for CSCS Alps
-# (Eiger) and other Linux machines whose default GCC is too old for Z3.
+# Release build of xaihorn into build-release/, for CSCS Alps (Eiger) and other
+# Linux machines whose default GCC is too old for Z3.
 #
 # Z3 needs C++20 <format>, i.e. GCC >= 13 (libstdc++ 13). The first of these
 # that provides it is used:
@@ -15,6 +15,11 @@
 # Same flags as build_release.sh (CMake Release: -O3 -DNDEBUG). libstdc++ and
 # libgcc are linked statically and OpenMP is disabled (as on macOS, and no code
 # uses it), so the binary runs without the uenv or toolchain-cscs/.
+#
+# To keep build-release/ small (~300 MB, ~18k files instead of ~2.5 GB, ~125k
+# files, which matters on Lustre), only xaihorn is built, only Boost's headers
+# are unpacked, and the Z3/GMP sources and objects are deleted once their
+# libraries are installed. KEEP_DEP_SOURCES=1 keeps them.
 #
 # A build-release/ configured with another compiler is deleted and rebuilt.
 # BUILD_JOBS sets the parallel compile jobs (default: the CPUs of the Slurm
@@ -84,6 +89,46 @@ urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "$1" "$2"
   fi
 }
 
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    python3 -c 'import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+  fi
+}
+
+# Unpacks only boost/ of the Boost release named in CMakeLists.txt into
+# $BUILD/deps/include, where CMakeLists.txt finds it and then skips unpacking
+# the whole source tree. If anything fails, CMake fetches Boost as usual.
+fetch_boost_headers() {
+  dest="$BUILD/deps/include/boost"
+  [ -f "$dest/version.hpp" ] && return 0
+  version=$(sed -n 's/^set(BOOST_VERSION "\([^"]*\)")/\1/p' CMakeLists.txt)
+  sum=$(awk '/^set\(BOOST_SHA256/ { getline; gsub(/[ \t")]/, ""); print; exit }' CMakeLists.txt)
+  [ -n "$version" ] && [ -n "$sum" ] || return 1
+  name="boost_$(echo "$version" | tr . _)"
+  tmp="$BUILD/boost-download"
+  rm -rf "$tmp"
+  mkdir -p "$tmp" "$BUILD/deps/include"
+  echo "downloading Boost $version headers"
+  download "https://archives.boost.io/release/$version/source/$name.tar.gz" \
+    "$tmp/$name.tar.gz" || return 1
+  [ "$(sha256 "$tmp/$name.tar.gz")" = "$sum" ] ||
+    { echo "Boost archive checksum mismatch" >&2; return 1; }
+  tar -xzf "$tmp/$name.tar.gz" -C "$tmp" "$name/boost" || return 1
+  mv "$tmp/$name/boost" "$dest" || return 1
+  rm -rf "$tmp"
+}
+
+# Succeeds if the generated build system has a target named $1.
+has_target() {
+  cmake --build "$BUILD" --target help 2>/dev/null |
+    grep -Eq "^(\.\.\. )?$1(:| |\$)"
+}
+
 install_conda_gcc() {
   case "$(uname -m)" in
     x86_64)  platform=linux-64 ;;
@@ -139,12 +184,30 @@ if [ -f "$BUILD/CMakeCache.txt" ]; then
   fi
 fi
 
+fetch_boost_headers ||
+  { echo "could not prefetch Boost headers; CMake will fetch Boost"; rm -rf "$BUILD/boost-download"; }
+
 cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
   -DFREQHORN_DEPENDENCY_JOBS="$JOBS" \
   -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
   -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc -pthread" \
   -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON
-cmake --build "$BUILD" -j"$JOBS"
+# Dependencies first: not every CMakeLists.txt version makes xaihorn wait for them.
+for dep in boost gmp z3; do
+  if has_target $dep; then
+    cmake --build "$BUILD" --target $dep -j"$JOBS"
+  fi
+done
+cmake --build "$BUILD" --target xaihorn -j"$JOBS"
+
+if [ -z "$KEEP_DEP_SOURCES" ]; then
+  [ -f "$BUILD/deps/include/boost/version.hpp" ] && rm -rf "$BUILD/boost-prefix"
+  [ -f "$BUILD/deps/lib/libgmp.a" ] && rm -rf "$BUILD/gmp-prefix"
+  [ -f "$BUILD/run/lib/libz3.a" ] && rm -rf "$BUILD/z3-prefix" "$BUILD/z3-pycache"
+  # Reconfigure: CMake now finds the installed libraries and drops the
+  # gmp/z3 targets, which would otherwise download everything again.
+  cmake -S . -B "$BUILD" > /dev/null
+fi
 
 BIN="$BUILD/tools/xai/xaihorn"
 ls -l "$BIN"
