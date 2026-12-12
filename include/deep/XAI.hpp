@@ -4,6 +4,9 @@
 #include "RndLearnerV4.hpp"
 #include "BackwardRewriter.hpp"
 #include <cmath>
+#include <fstream>
+#include <functional>
+#include <random>
 
 // use EGG?
 // possibility
@@ -17,6 +20,17 @@ namespace ufo
   bool QE2 = false;
   Expr my_if_condition;
   bool SKIP_CHECKS = true;
+
+  // explanation mode: backpropagate a clause x_i >= c (or x_i <= c) instead of
+  // the classification property; unset fields are drawn at random from EXPL_SEED
+  bool EXPL_MODE = false;
+  int EXPL_VAR = -1;            // output neuron i; -1: random among those in the query
+  string EXPL_OP = "";          // "ge" or "le"; "": random
+  string EXPL_CONST = "";       // decimal constant c; "": random in [EXPL_LO, EXPL_HI]
+  double EXPL_LO = -1.0, EXPL_HI = 1.0;
+  unsigned EXPL_SEED = 0;
+  bool EXPL_WITH_PROP = false;  // backpropagate (classification property /\ clause)
+  string DUMP_LEMMA0 = "";      // file to dump the backpropagated formula at counter = 0
 
 
   class Xai : public RndLearnerV4
@@ -67,6 +81,126 @@ namespace ufo
 
     Expr origTransBody;
 
+    // decimal string (e.g. "-0.25") to an exact rational
+    Expr mkDecimal(string s)
+    {
+      bool neg = !s.empty() && s[0] == '-';
+      if (neg || (!s.empty() && s[0] == '+')) s = s.substr(1);
+      size_t dot = s.find('.');
+      string frac = (dot == string::npos) ? "" : s.substr(dot + 1);
+      string digits = s.substr(0, dot) + frac;
+      mpz_class den;
+      mpz_ui_pow_ui(den.get_mpz_t(), 10, frac.size());
+      mpq_class v(mpz_class(digits.empty() ? "0" : digits, 10), den);   // base 10: no octal for "0..."
+      v.canonicalize();
+      return mkTerm(mpq_class(neg ? -v : v), m_efac);
+    }
+
+    Expr explanationProperty(Expr classProp, ExprVector& y)
+    {
+      mt19937 gen(EXPL_SEED);
+
+      // candidate neurons: the outputs the classification property talks about
+      int i = EXPL_VAR;
+      if (i < 0)
+      {
+        vector<int> cands;
+        for (int k = 1; k < y.size(); k++)
+          if (contains(classProp, y[k])) cands.push_back(k - 1);
+        if (cands.empty()) cands.push_back(0);
+        i = cands[uniform_int_distribution<int>(0, cands.size() - 1)(gen)];
+      }
+      if (i + 1 >= y.size())
+      {
+        outs() << "error: neuron x" << i << " does not exist\n";
+        exit(1);
+      }
+
+      string op = EXPL_OP;
+      if (op.empty()) op = uniform_int_distribution<int>(0, 1)(gen) ? "ge" : "le";
+      if (op != "ge" && op != "le")
+      {
+        outs() << "error: unknown comparison " << op << " (use ge or le)\n";
+        exit(1);
+      }
+
+      string cst = EXPL_CONST;
+      if (cst.empty())
+      {
+        double r = uniform_real_distribution<double>(EXPL_LO, EXPL_HI)(gen);
+        cst = to_string(round(r * 1000) / 1000);
+      }
+
+      Expr x = y[i + 1], c = mkDecimal(cst);
+      Expr clause = (op == "ge") ? mk<GEQ>(x, c) : mk<LEQ>(x, c);
+      outs() << "explanation clause: x" << i << (op == "ge" ? " >= " : " <= ") << cst << "\n";
+      return EXPL_WITH_PROP ? mk<AND>(classProp, clause) : clause;
+    }
+
+    // dump e as a straight-line program, one DAG node per line:
+    //   <id> var <k>      (the k-th argument of the invariant; 0 is the counter)
+    //   <id> num <p/q>
+    //   <id> <op> <ids>   (op in + * - neg ite >= <= > < = != and or not true false)
+    void dumpFormula(Expr e, ExprVector& vars, string file)
+    {
+      ofstream out(file);
+      map<Expr, int> ids;
+      function<int(Expr)> rec = [&](Expr n) -> int
+      {
+        auto it = ids.find(n);
+        if (it != ids.end()) return it->second;
+
+        string line;
+        if (isOpX<MPQ>(n)) line = "num " + getTerm<mpq_class>(n).get_str();
+        else if (isOpX<MPZ>(n)) line = "num " + getTerm<mpz_class>(n).get_str();
+        else if (isOpX<TRUE>(n)) line = "true";
+        else if (isOpX<FALSE>(n)) line = "false";
+        else if (bind::IsConst()(n))
+        {
+          int k = getVarIndex(n, vars);
+          if (k < 0)
+          {
+            outs() << "error: formula mentions " << n << ", not a variable of the invariant\n";
+            exit(1);
+          }
+          line = "var " + to_string(k);
+        }
+        else
+        {
+          string op;
+          if (isOpX<PLUS>(n)) op = "+";
+          else if (isOpX<MULT>(n)) op = "*";
+          else if (isOpX<MINUS>(n)) op = "-";
+          else if (isOpX<UN_MINUS>(n)) op = "neg";
+          else if (isOpX<ITE>(n)) op = "ite";
+          else if (isOpX<GEQ>(n)) op = ">=";
+          else if (isOpX<LEQ>(n)) op = "<=";
+          else if (isOpX<GT>(n)) op = ">";
+          else if (isOpX<LT>(n)) op = "<";
+          else if (isOpX<EQ>(n)) op = "=";
+          else if (isOpX<NEQ>(n)) op = "!=";
+          else if (isOpX<AND>(n)) op = "and";
+          else if (isOpX<OR>(n)) op = "or";
+          else if (isOpX<NEG>(n)) op = "not";
+          else
+          {
+            outs() << "error: cannot dump operator of " << n << "\n";
+            exit(1);
+          }
+          line = op;
+          for (auto a = n->args_begin(); a != n->args_end(); ++a)
+            line += " " + to_string(rec(*a));
+        }
+        int id = ids.size();
+        ids[n] = id;
+        out << id << " " << line << "\n";
+        return id;
+      };
+      rec(e);
+      outs() << "formula at counter = 0 dumped to " << file
+             << " (" << ids.size() << " nodes)\n";
+    }
+
     void processFact(HornRuleExt& c)
     {
       int ind = getVarIndex(c.dstRelation, decls);
@@ -103,6 +237,7 @@ namespace ufo
 
       number_of_layers = rewriter.numberOfLayers();
       Expr property = rewriter.classificationProperty();
+      if (EXPL_MODE) property = explanationProperty(property, y);
 
       addToCandidates(ind, mk<GEQ>(y[0], mkMPZ(0, m_efac)), 0);
       addToCandidates(ind, mk<LEQ>(y[0], mkMPZ(number_of_layers, m_efac)), 100);
@@ -118,6 +253,9 @@ namespace ufo
         }
         else
           addToCandidates(ind, lemma, 1);
+
+        if (i == 0 && !DUMP_LEMMA0.empty())
+          dumpFormula(property, y, DUMP_LEMMA0);
 
         if (i == 0 && SKIP_CHECKS)
           exit(0);
