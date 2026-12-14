@@ -33,9 +33,9 @@ def polish_file_lines(file_lines):
     return polished
     
 def next_comma(s,i):
-    for j in range(len(s)):
-        if (j>=i and s[j]==","):
-            return j
+    # str.find, not a scan from 0: lines of 3072-input networks (GTSRB, CIFAR) made that quadratic
+    j = s.find(",",i)
+    return j if j>=0 else None
             
 def from_first_line(file_lines):
     a = next_comma(file_lines[0],0)
