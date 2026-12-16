@@ -84,7 +84,7 @@ def collect_instances(dirs, max_samples):
 
 
 def run_one(inst, args, log_dir):
-    cmd = [args.bin, "--to", str(args.z3_to), inst["path"]]
+    cmd = [args.bin, "--to", str(args.z3_to)] + (["--mbp"] if args.mbp else []) + [inst["path"]]
     os.makedirs(os.path.join(log_dir, inst["set"]), exist_ok=True)
     log_base = os.path.join(log_dir, inst["set"], inst["file"][:-len(".smt2")])
     with open(log_base + ".out", "w") as out, open(log_base + ".err", "w") as err:
@@ -261,6 +261,8 @@ def main():
     p.add_argument("--bin", default=DEFAULT_BIN, help="xaihorn binary (default: %(default)s)")
     p.add_argument("--timeout", type=float, default=600, help="wall-clock timeout per instance in s (default: 600)")
     p.add_argument("--z3-to", type=int, default=1000, help="xaihorn --to, Z3 timeout in ms (default: 1000)")
+    p.add_argument("--mbp", action="store_true",
+                   help="pass --mbp to xaihorn (use a different --out than the exact runs)")
     p.add_argument("-j", "--jobs", type=int, default=1,
                    help="parallel runs (default: 1; more jobs make runtimes noisier)")
     p.add_argument("--max-samples", type=int, help="only run samples s0..s<N-1> of each network")

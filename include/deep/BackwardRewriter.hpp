@@ -102,6 +102,48 @@ namespace ufo
         exit(0);
       }
 
+      // unprimed variables updated by the transition (the neurons)
+      ExprSet neurons()
+      {
+        ExprVector& vars = ruleManager.invVars[fact.dstRelation];
+        ExprVector& varsPrime = ruleManager.invVarsPrime[fact.dstRelation];
+        ExprSet res;
+        for (auto const& [key, values] : transitions)
+        {
+          int k = getVarIndex(key, varsPrime);
+          if (k >= 0) res.insert(vars[k]);
+        }
+        return res;
+      }
+
+      // forward propagation of the sample; enables model-based projection in preimage()
+      void setSample(ExprMap& sample, int layers)
+      {
+        ExprVector& vars = ruleManager.invVars[fact.dstRelation];
+        ExprVector& varsPrime = ruleManager.invVarsPrime[fact.dstRelation];
+        states.assign(1, sample);
+        for (int l = 0; l < layers; ++l)
+        {
+          ExprMap next;
+          for (auto const& [key, t] : transitionsAt(l))
+          {
+            int k = getVarIndex(key, varsPrime);
+            if (k < 0) continue;
+            ExprMap memo;
+            next[vars[k]] = fold(replaceAll(t, states[l]), memo);
+          }
+          states.push_back(next);
+        }
+      }
+
+      // does the sample satisfy `property` at counter = layer?
+      bool holdsOnSample(Expr property, int layer)
+      {
+        if (layer < 0 || layer >= states.size()) return true;
+        ExprMap memo;
+        return isOpX<TRUE>(fold(replaceAll(property, states[layer]), memo));
+      }
+
       Expr preimage(Expr property, int layer)
       {
         ExprVector& vars = ruleManager.invVars[fact.dstRelation];
@@ -117,19 +159,30 @@ namespace ufo
           primeMap[vars[i]] = varsPrime[i];
         Expr res = replaceAll(property, primeMap);
 
-        ExprMap counterMap;
-        counterMap[vars[0]] = mkMPQ(layer, m_efac);
+        ExprMap transitionMap = transitionsAt(layer);
 
-        ExprMap transitionMap;
-        for (auto const& [key, values] : transitions)
+        // model-based projection: each ReLU takes the sample's branch, guarded
+        ExprSet guards;
+        if (layer >= 0 && layer < states.size())
         {
-          prof::Timer timer("preimage: substituteCoefficients");
-          transitionMap[key] = substituteCoefficients(replaceAll(*values.begin(), counterMap));
+          prof::Timer timer("preimage: model-based projection");
+          ExprSet used;
+          filter(res, bind::IsConst(), inserter(used, used.begin()));
+          ExprMap resolved;
+          for (auto & [key, t] : transitionMap)
+          {
+            if (!used.count(key)) continue;      // neuron not in the property: no guard needed
+            ExprMap memo;
+            t = resolveIte(fold(t, memo), states[layer], guards, resolved);
+          }
+          prof::count("preimage: mbp guards, layer " + to_string(layer), guards.size());
         }
+
         {
           prof::Timer timer("preimage: replaceAll transitions");
           res = replaceAll(res, transitionMap);
         }
+        if (!guards.empty()) res = mk<AND>(conjoin(guards, m_efac), res);
 
         prof::Timer timer("preimage: fold");
         ExprMap memo;
@@ -146,6 +199,22 @@ namespace ufo
       map<Expr, ExprSet> transitions;
       unordered_map<string, Expr> coefficients;
       unordered_map<Expr, Expr> lookups;
+      vector<ExprMap> states;   // MBP: states[l] maps every neuron to the sample's value at counter = l
+
+      // transition terms of layer `layer`: counter fixed, weights/biases substituted
+      ExprMap transitionsAt(int layer)
+      {
+        ExprMap counterMap;
+        counterMap[ruleManager.invVars[fact.dstRelation][0]] = mkMPQ(layer, m_efac);
+
+        ExprMap transitionMap;
+        for (auto const& [key, values] : transitions)
+        {
+          prof::Timer timer("preimage: substituteCoefficients");
+          transitionMap[key] = substituteCoefficients(replaceAll(*values.begin(), counterMap));
+        }
+        return transitionMap;
+      }
 
       void collectCoefficients(map<Expr, ExprSet>& weights, map<Expr, ExprSet>& biases)
       {
@@ -308,6 +377,37 @@ namespace ufo
         Expr t = fold(e->arg(1), memo);
         Expr f = fold(e->arg(2), memo);
         return (t == f) ? t : mk<ITE>(c, t, f);
+      }
+
+      // replace every ite of e by the branch the sample takes, and record that branch's guard
+      Expr resolveIte(Expr e, ExprMap& state, ExprSet& guards, ExprMap& memo)
+      {
+        auto it = memo.find(e);
+        if (it != memo.end()) return it->second;
+
+        Expr res = e;
+        if (isOpX<ITE>(e))
+        {
+          Expr c = resolveIte(e->arg(0), state, guards, memo);
+          ExprMap m;
+          Expr v = fold(replaceAll(c, state), m);
+          if (isOpX<TRUE>(v) || isOpX<FALSE>(v))
+          {
+            bool taken = isOpX<TRUE>(v);
+            guards.insert(taken ? c : mkNeg(c));
+            res = resolveIte(e->arg(taken ? 1 : 2), state, guards, memo);
+          }
+          else prof::count("preimage: mbp undecided ite", 1);   // keep both branches: still exact
+        }
+        else if (e->arity() > 0 && !isOpX<FAPP>(e) && !isOpX<SELECT>(e))
+        {
+          ExprVector args;
+          for (auto a = e->args_begin(); a != e->args_end(); ++a)
+            args.push_back(resolveIte(*a, state, guards, memo));
+          res = m_efac.mkNary(e->op(), args.begin(), args.end());
+        }
+        memo[e] = res;
+        return res;
       }
 
       Expr foldPlus(Expr e, ExprMap& memo)

@@ -64,6 +64,7 @@ int main (int argc, char ** argv)
   const char *OPT_EXPL_SEED = "--expl-seed";
   const char *OPT_EXPL_WITH_PROP = "--expl-with-prop";
   const char *OPT_DUMP_LEMMA0 = "--dump-lemma0";
+  const char *OPT_MBP = "--mbp";
 
   if (getBoolValue(OPT_HELP, false, argc, argv) || argc == 1){
     outs () <<
@@ -83,7 +84,8 @@ int main (int argc, char ** argv)
         " " << OPT_EXPL_RANGE << " <lo> <hi>          range of the random constant (default: -1 1)\n" <<
         " " << OPT_EXPL_SEED << " <n>                 random seed (default: 0)\n" <<
         " " << OPT_EXPL_WITH_PROP << "                backpropagate (classification property /\\ clause)\n" <<
-        " " << OPT_DUMP_LEMMA0 << " <file>           dump the formula at counter = 0 (input for experiments/plot_lemma0.py)\n";
+        " " << OPT_DUMP_LEMMA0 << " <file>           dump the formula at counter = 0 (input for experiments/plot_lemma0.py)\n" <<
+        " " << OPT_MBP << "                           model-based projection: rewrite only the ReLU branches taken by the input point\n";
 
     return 0;
   }
@@ -99,6 +101,7 @@ int main (int argc, char ** argv)
   EXPL_SEED = getIntValue(OPT_EXPL_SEED, 0, argc, argv);
   EXPL_WITH_PROP = getBoolValue(OPT_EXPL_WITH_PROP, false, argc, argv);
   DUMP_LEMMA0 = getStrValue(OPT_DUMP_LEMMA0, (char *)"", argc, argv);
+  MBP_MODE = getBoolValue(OPT_MBP, false, argc, argv);
   for (int i = 1; i < argc - 2; i++)
     if (strcmp(argv[i], OPT_EXPL_RANGE) == 0)
     {

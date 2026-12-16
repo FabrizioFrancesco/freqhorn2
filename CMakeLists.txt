@@ -348,7 +348,7 @@ add_subdirectory(tools)
 
 # The real targets exist on the first configure.  If any dependency is being
 # built locally, force it to finish before compilation of the executables.
-foreach(_target freqhorn expl aeval kind)
+foreach(_target freqhorn expl aeval kind xaihorn)
   if (TARGET ${_target} AND FREQHORN_DEPENDENCY_TARGETS)
     add_dependencies(${_target} ${FREQHORN_DEPENDENCY_TARGETS})
   endif()
