@@ -31,7 +31,7 @@ namespace ufo
   unsigned EXPL_SEED = 0;
   bool EXPL_WITH_PROP = false;  // backpropagate (classification property /\ clause)
   string DUMP_LEMMA0 = "";      // file to dump the backpropagated formula at counter = 0
-  bool MBP_MODE = false;        // model-based projection: each ReLU takes the propagated sample's branch 
+  bool MBP_MODE = false;        // model-based projection: each ReLU takes the sample's branch (under-approximation)
 
 
   class Xai : public RndLearnerV4
@@ -202,47 +202,6 @@ namespace ufo
              << " (" << ids.size() << " nodes)\n";
     }
 
-    // the input point of the fact: its x_i = c (and x_i = x_j) conjuncts, otherwise any model of the fact;
-    // it covers every variable but the counter (e.g., the MNIST inputs x50.. are not neurons)
-    bool sampleFromFact(ExprSet& fct, ExprVector& vars, ExprSet neurons, ExprMap& sample)
-    {
-      ExprSet inputs(vars.begin() + 1, vars.end());
-      auto covers = [&]() {
-        for (auto & n : neurons) if (!sample.count(n)) return false;
-        return true;
-      };
-
-      // simpEquivClasses may leave x_i = counter in the fact: the counter takes part in the chains
-      ExprSet known(vars.begin(), vars.end());
-      for (bool changed = true; changed; )
-      {
-        changed = false;
-        for (auto f : fct)
-        {
-          if (!isOpX<EQ>(f)) continue;
-          Expr v = f->left(), w = f->right();
-          if (sample.count(v) || isNumericConst(v)) std::swap(v, w);
-          Expr val = sample.count(w) ? sample[w] : w;
-          if (known.count(v) && !sample.count(v) && isNumericConst(val))
-          {
-            sample[v] = val;
-            changed = true;
-          }
-        }
-      }
-      sample.erase(vars[0]);
-      if (covers()) return true;
-
-      prof::Timer timer("processFact: sample from an SMT model of the fact");
-      sample.clear();
-      if (!u.isSat(fct)) return false;
-      ExprMap model;
-      u.getModel(inputs, model);
-      for (auto & [v, val] : model)
-        if (isNumericConst(val)) sample[v] = val;
-      return covers();
-    }
-
     void processFact(HornRuleExt& c)
     {
       int ind = getVarIndex(c.dstRelation, decls);
@@ -278,15 +237,15 @@ namespace ufo
       ExprVector& y = ruleManager.invVars[c.dstRelation];
 
       number_of_layers = rewriter.numberOfLayers();
-      if (MBP_MODE)
+      if (MBP_MODE)   // the sample: a model of the fact, on its scalar variables
       {
         prof::Timer timer("processFact: forward propagation of the sample");
+        ExprSet scalar_vars;
+        for (auto & v : y)
+          if (bind::isRealConst(v) || bind::isIntConst(v)) scalar_vars.insert(v);
         ExprMap sample;
-        if (!sampleFromFact(fct, y, rewriter.neurons(), sample))
-        {
-          outs() << "error: --mbp could not read an input point from the fact\n";
-          exit(0);
-        }
+        u.isSat(fct);
+        u.getModel(scalar_vars, sample);
         rewriter.setSample(sample, number_of_layers);
       }
       Expr property = rewriter.classificationProperty();
@@ -318,8 +277,6 @@ namespace ufo
           property = rewriter.preimage(property, i - 1);
         }
         prof::count("preimage: dag size of result, layer " + to_string(i - 1), dagSize(property));
-        if (MBP_MODE && !rewriter.holdsOnSample(property, i - 1))
-          outs() << "warning: the sample violates the backpropagated property at layer " << i - 1 << "\n";
       }
     }
 
@@ -531,11 +488,7 @@ namespace ufo
           getConj(c.body, bdy);
           ExprVector vars = c.srcVars;
           vars.insert(vars.end(), c.dstVars.begin(), c.dstVars.end());
-         // outs() << "MY_PRINT" << endl << endl;
-         // outs () << bdy << endl << endl;
           c.body = simpEquivClasses(vars, bdy, m_efac); // just drop it entirely: it is not needed
-         // outs() << c.body << endl << endl;
-         // exit(0);
         }
       
         prof::Timer timer("invSyn: process" + kind);
